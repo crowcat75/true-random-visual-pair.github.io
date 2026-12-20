@@ -1,0 +1,8 @@
+{
+  "name": "true-random-visual-pair",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-worker.mjs"
+  }
+}
