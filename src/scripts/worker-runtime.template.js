@@ -1,7 +1,7 @@
 const INDEX_HTML = /*__INDEX_HTML__*/;
 const ARCHIVE = "https://archive.org";
 const COMMONS = "https://commons.wikimedia.org/w/api.php";
-const AGENT = "True-Random-Visual-Pair/0.5 (+https://true-random-visual-pair.cr0wc4t.chatgpt.site)";
+const AGENT = "True-Random-Visual-Pair/0.6 (+https://true-random-visual-pair.cr0wc4t.chatgpt.site)";
 const TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const ORDERS = ["identifier asc", "identifier desc", "publicdate desc", "date asc", "downloads desc", "title asc"];
 const MAX_BYTES = 8_000_000;
@@ -34,10 +34,33 @@ function shuffle(values) {
   }
   return result;
 }
+function failure(kind, step, status) {
+  return Object.assign(new Error(kind), { kind, step, status });
+}
 async function fetchJson(url) {
-  const result = await fetch(url, { headers: { Accept: "application/json", "User-Agent": AGENT }, signal: AbortSignal.timeout(12000) });
-  if (!result.ok) throw new Error(`Upstream HTTP ${result.status}`);
-  return result.json();
+  const commons = String(url).startsWith(COMMONS);
+  const metadata = String(url).includes("/metadata/");
+  const step = commons ? "Random file query" : metadata ? "Item metadata" : "Archive search";
+  let result;
+  try {
+    result = await fetch(url, { headers: { Accept: "application/json", "User-Agent": AGENT }, signal: AbortSignal.timeout(12000) });
+    const status = result.status;
+    if (!result.ok) throw failure(status === 429 ? "Rate Limit" :
+      [408, 504].includes(status) ? "Timeout" : "API Error", step, status);
+    const data = await result.json();
+    if (!data || typeof data !== "object" || Array.isArray(data) || data.error || data.errors) {
+      throw failure(data?.error?.code === "ratelimited" ? "Rate Limit" : "API Error", step, status);
+    }
+    const valid = commons ? Array.isArray(data.query?.pages) || (!data.query && data.batchcomplete) :
+      metadata ? data.metadata && Array.isArray(data.files) : Array.isArray(data.response?.docs);
+    if (!valid) throw failure("API Error", step, status);
+    return data;
+  } catch (error) {
+    if (error.kind) throw error;
+    throw failure(error.name === "TimeoutError" ? "Timeout" :
+      error instanceof SyntaxError ? "API Error" :
+      error instanceof TypeError ? "Network Error" : "Unknown Error", step, result?.status);
+  }
 }
 async function commonsCandidate() {
   const url = new URL(COMMONS);
@@ -75,7 +98,6 @@ function keys(value) { return (Array.isArray(value) ? value : value ? [value] : 
 
 async function archiveItem(item, avoid) {
   const data = await fetchJson(`${ARCHIVE}/metadata/${encodeURIComponent(item)}`);
-  if (!data?.metadata || !Array.isArray(data.files)) return null;
   const m = data.metadata, collectionKey = keys(m.collection)[0] || "", creatorKey = key(m.creator);
   if (avoid.avoidCollections.has(collectionKey) || avoid.avoidCreators.has(creatorKey)) return null;
   const files = data.files.filter(f => validName(f?.name) && f.private !== "true" &&
@@ -119,6 +141,7 @@ async function archiveCandidate(avoid) {
     groups.get(group).push(item);
   }
   // Rotate collections before trying another image in the same collection.
+  let itemError;
   const batches = shuffle([...groups.values()]);
   for (let round = 0; round < 12; round++) {
     for (const batch of batches) {
@@ -127,9 +150,13 @@ async function archiveCandidate(avoid) {
       try {
         const candidate = await archiveItem(item, avoid);
         if (candidate) return candidate;
-      } catch { /* Try the next sampled item. */ }
+      } catch (error) {
+        if (error.kind === "Rate Limit") throw error;
+        itemError = error;
+      }
     }
   }
+  if (itemError) throw itemError;
   return null;
 }
 async function draw(source, avoid) {
@@ -138,9 +165,12 @@ async function draw(source, avoid) {
     try {
       const candidate = source === "archive" ? await archiveCandidate(avoid) : await commonsCandidate();
       if (candidate && !avoid.excludeKeys.has(candidate.dedupeKey)) return candidate;
-    } catch (error) { lastError = error; }
+    } catch (error) {
+      if (error.kind === "Rate Limit") throw error;
+      lastError = error;
+    }
   }
-  throw new Error(`Could not acquire ${source}: ${lastError?.message || "no candidate"}`);
+  throw lastError || failure("No Results", "Candidate selection");
 }
 function querySet(url, name) {
   return new Set(url.searchParams.getAll(name).map(v => v.slice(0, 240)).filter(Boolean).slice(0, 12));
@@ -178,7 +208,8 @@ export default {
         }) });
       } catch (error) {
         console.error(`Draw ${source} failed: ${error?.message || error}`);
-        return json({ error: "Could not load a random image." }, 502);
+        return json({ error: error.kind || "Unknown Error", step: error.step || "Draw",
+          status: error.status }, error.kind === "Rate Limit" ? 429 : 502);
       }
     }
     if (url.pathname !== "/" && url.pathname !== "/index.html") return response("Not Found", 404);

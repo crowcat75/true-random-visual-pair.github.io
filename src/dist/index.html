@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <meta name="description" content="Two independent random images from Wikimedia Commons and Internet Archive.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%224%22%20fill%3D%22%23171713%22%2F%3E%3Cpath%20fill%3D%22%23d9ff43%22%20d%3D%22M5%207h9v18H5zm13%200h9v18h-9z%22%2F%3E%3C%2Fsvg%3E">
-  <title>True Random Visual Pair v0.5</title>
+  <title>True Random Visual Pair v0.6</title>
 
   <style>
     :root {
@@ -331,7 +331,7 @@
       transition: opacity 150ms ease;
     }
 
-    .app[data-state="loading"][data-has-pair="true"] .visual-panel:not([data-locked="true"]) .image-frame::after {
+    .visual-panel[aria-busy="true"] .image-frame::after {
       opacity: 1;
     }
 
@@ -455,6 +455,41 @@
       text-align: center;
     }
 
+    .image-frame:has(img) { cursor: zoom-in; }
+    .shortcuts {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.8rem 1.4rem;
+      font-size: 0.75rem;
+      line-height: 1.6;
+    }
+    kbd { padding: 0.15rem 0.35rem; border: 1px solid var(--line); border-radius: var(--radius); }
+    body:has(dialog[open]) { overflow: hidden; }
+    #lightbox {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      overflow: hidden;
+      background: var(--frame);
+    }
+    #lightbox[open] { display: grid; place-items: center; }
+    #lens {
+      position: absolute;
+      pointer-events: none;
+      background: var(--frame);
+      border-radius: 50%;
+      outline: 2px solid white;
+      box-shadow: 0 2px 12px #0009;
+      transform: translate(-50%, -50%);
+    }
+
     @keyframes spin {
       to { transform: rotate(1turn); }
     }
@@ -551,7 +586,7 @@
 </head>
 
 <body>
-  <main class="app" id="app" data-state="idle" data-has-pair="false" aria-busy="false">
+  <main class="app" id="app" data-state="idle">
     <header class="masthead">
       <div>
         <p class="eyebrow">Wikimedia Commons + Internet Archive / Unfiltered pair draw</p>
@@ -577,13 +612,8 @@
           <option value="archive">INTERNET ARCHIVE ONLY</option>
         </select>
       </label>
-      <span class="version">v0.5</span>
+      <span class="version">v0.6</span>
     </div>
-
-    <section class="error-panel" id="error-panel" role="alert" hidden>
-      <p id="error-message">Could not load random images.</p>
-      <button class="text-button" id="try-again-button" type="button">TRY AGAIN</button>
-    </section>
 
     <section class="pair-grid" aria-label="Random image pair">
       <article class="visual-panel" id="image-a-panel" data-locked="false" aria-labelledby="image-a-heading">
@@ -591,6 +621,10 @@
           <h2 class="visual-index" id="image-a-heading">IMAGE A</h2>
           <button class="lock-button" id="image-a-lock" type="button" aria-pressed="false">LOCK</button>
           <span class="page-id" id="image-a-page-id">IMAGE ID —</span>
+        </div>
+        <div class="error-panel" id="image-a-error" role="alert" hidden>
+          <p></p>
+          <button class="text-button" type="button">RETRY A</button>
         </div>
         <div class="image-frame" id="image-a-frame">
           <span class="placeholder">Awaiting random image A</span>
@@ -624,6 +658,10 @@
           <button class="lock-button" id="image-b-lock" type="button" aria-pressed="false">LOCK</button>
           <span class="page-id" id="image-b-page-id">IMAGE ID —</span>
         </div>
+        <div class="error-panel" id="image-b-error" role="alert" hidden>
+          <p></p>
+          <button class="text-button" type="button">RETRY B</button>
+        </div>
         <div class="image-frame" id="image-b-frame">
           <span class="placeholder">Awaiting random image B</span>
         </div>
@@ -656,20 +694,36 @@
     </div>
 
     <p class="footer-note">Recent draws are avoided in this session · No accounts · No analytics</p>
+    <footer class="footer-note shortcuts" aria-label="Keyboard shortcuts">
+      <span><kbd>Space</kbd> Reroll</span>
+      <span><kbd>1</kbd> Lock / unlock A</span>
+      <span><kbd>2</kbd> Lock / unlock B</span>
+      <span><kbd>Q</kbd> Enlarge A</span>
+      <span><kbd>W</kbd> Enlarge B</span>
+      <span><kbd>Esc</kbd> Close</span>
+      <span>Middle click · Toggle magnifier in lightbox</span>
+    </footer>
   </main>
+  <dialog id="lightbox" aria-label="Enlarged image">
+    <canvas id="preview" role="img"></canvas>
+    <canvas id="lens" width="160" height="160" hidden></canvas>
+  </dialog>
 
 <script type="module">
     "use strict";
 
+function failure(kind, step, status) {
+  return Object.assign(new Error(kind), { kind, step, status });
+}
+
     const $ = id => document.getElementById(id);
     const ui = {
-      app: $("app"), status: $("status-text"), error: $("error-panel"),
-      message: $("error-message"), reroll: $("reroll-button"),
-      source: $("source-mode"), retry: $("try-again-button"),
+      app: $("app"), status: $("status-text"), reroll: $("reroll-button"), source: $("source-mode"),
     };
     for (const side of ["A", "B"]) {
       const prefix = `image-${side.toLowerCase()}`;
       ui[side] = {
+        error: $(`${prefix}-error`), controller: null, image: null,
         panel: $(`${prefix}-panel`), frame: $(`${prefix}-frame`),
         lock: $(`${prefix}-lock`), id: $(`${prefix}-page-id`),
         file: $(`${prefix}-file`), author: $(`${prefix}-author`),
@@ -678,9 +732,6 @@
       };
     }
 
-    let pair = null;
-    let controller = null;
-    let generation = 0;
     const locked = { A: false, B: false };
     const history = { items: [], collections: [], creators: [] };
 
@@ -714,14 +765,22 @@
       ui.reroll.disabled = locked.A && locked.B;
     }
 
-    function setState(state, message) {
-      ui.app.dataset.state = state;
-      ui.app.dataset.hasPair = String(Boolean(pair));
-      ui.app.setAttribute("aria-busy", String(state === "loading"));
-      ui.status.textContent = message;
-      ui.error.hidden = state !== "error";
-      for (const side of ["A", "B"]) ui[side].lock.disabled = state === "loading" || !pair;
-      if (state !== "loading") updateLocks();
+    function updateStatus() {
+      const loading = [], failed = [];
+      for (const side of ["A", "B"]) {
+        const target = ui[side];
+        const busy = Boolean(target.controller);
+        target.panel.setAttribute("aria-busy", String(busy));
+        target.lock.disabled = busy || !target.image;
+        target.error.querySelector("button").disabled = locked[side];
+        if (busy) loading.push(side);
+        if (!target.error.hidden) failed.push(side);
+      }
+      ui.app.dataset.state = loading.length ? "loading" : failed.length ? "error" : "ready";
+      ui.status.textContent = loading.length ? `DRAWING ${loading.join(" + ")}…` :
+        failed.length ? `DRAW FAILED · ${failed.join(" + ")}` :
+        locked.A && locked.B ? "BOTH IMAGES LOCKED" : "PAIR READY";
+      updateLocks();
     }
 
     function display(target, image, element) {
@@ -760,10 +819,10 @@
           } else resolve(image);
         };
         const abort = () => finish(new DOMException("Aborted", "AbortError"));
-        const timer = setTimeout(() => finish(new Error("Image timed out")), 18000);
+        const timer = setTimeout(() => finish(failure("Timeout", "Image load")), 18000);
         signal.addEventListener("abort", abort, { once: true });
-        image.onload = () => finish(image.naturalWidth > 0 ? null : new Error("Empty image"));
-        image.onerror = () => finish(new Error("Image failed to load"));
+        image.onload = () => finish(image.naturalWidth > 0 ? null : failure("Image Load Error", "Image load"));
+        image.onerror = () => finish(failure("Image Load Error", "Image load"));
         image.decoding = "async";
         image.referrerPolicy = "no-referrer";
         image.src = url;
@@ -771,14 +830,15 @@
       });
     }
 
-    async function draw(side, source, exclusion, signal) {
+    async function draw(side, source, other, signal) {
       let lastError;
       for (let attempt = 0; attempt < 3; attempt++) {
+        const exclusion = other.image?.dedupeKey;
         const url = new URL("/api/draw", location.origin);
         url.searchParams.set("source", source);
         url.searchParams.set("requestid", crypto.randomUUID());
         if (exclusion) url.searchParams.append("exclude", exclusion);
-        if (pair?.[side]) url.searchParams.append("exclude", pair[side].dedupeKey);
+        if (ui[side].image) url.searchParams.append("exclude", ui[side].image.dedupeKey);
         if (source === "archive") {
           for (const [field, list] of [["avoidItem", history.items],
             ["avoidCollection", history.collections], ["avoidCreator", history.creators]]) {
@@ -786,65 +846,161 @@
           }
         }
         try {
-          const response = await fetch(url, { cache: "no-store", signal });
-          if (!response.ok) throw new Error(`Draw returned HTTP ${response.status}`);
-          const { image } = await response.json();
-          if (!image?.thumbnailUrl || image.dedupeKey === exclusion) throw new Error("Invalid draw");
+          const response = await fetch(url, { cache: "no-store",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]) }).catch(error => {
+            throw failure(error.name === "TimeoutError" ? "Timeout" :
+              error instanceof TypeError ? "Network Error" : "Unknown Error", "Draw");
+          });
+          const status = response.status;
+          const kind = status === 429 ? "Rate Limit" : [408, 504].includes(status) ? "Timeout" : "API Error";
+          const data = await response.json().catch(error => {
+            throw failure(error.name === "TimeoutError" ? "Timeout" :
+              error instanceof TypeError ? "Network Error" : kind, "Draw", status);
+          });
+          if (!response.ok) {
+            const step = data?.step || "Draw";
+            throw failure(data?.step ? data.error : kind, data?.status ? step : step + " (Worker)", data?.status ?? status);
+          }
+          const image = data?.image;
+          if (!image?.thumbnailUrl || !image.dedupeKey) throw failure("API Error", "Draw", status);
+          if (image.dedupeKey === exclusion) throw failure("No Results", "Duplicate check");
           const element = await loadImage(image.thumbnailUrl, signal);
-          return { image, element };
+          signal.throwIfAborted();
+          // The other side may have finished while this thumbnail was loading.
+          if (image.dedupeKey === other.image?.dedupeKey) throw failure("No Results", "Duplicate check");
+          ui[side].image = image;
+          display(ui[side], image, element);
+          remember(image);
+          return;
         } catch (error) {
-          if (signal.aborted) throw error;
+          if (signal.aborted || error.kind === "Rate Limit") throw error;
           lastError = error;
         }
       }
       throw lastError || new Error("No image available");
     }
 
-    async function reroll() {
-      if (locked.A && locked.B) return;
-      controller?.abort();
-      controller = new AbortController();
-      const signal = controller.signal, current = ++generation;
-      const source = ui.source.value;
-      setState("loading", pair ? "REROLLING… CURRENT PAIR HELD UNTIL READY" : "DRAWING IMAGE A + IMAGE B…");
-      ui.reroll.textContent = "REROLLING…";
+    async function drawSide(side) {
+      if (locked[side]) return;
+      const target = ui[side], source = ui.source.value;
+      target.controller?.abort();
+      const controller = new AbortController();
+      target.controller = controller;
+      target.error.hidden = true;
+      updateStatus();
       try {
-        const nextA = locked.A ? null : await draw("A", source, locked.B ? pair?.B.dedupeKey : null, signal);
-        const nextB = locked.B ? null : await draw("B", source, nextA?.image.dedupeKey || pair?.A?.dedupeKey, signal);
-        if (current !== generation) return;
-        pair = { A: nextA?.image || pair?.A, B: nextB?.image || pair?.B };
-        if (nextA) display(ui.A, nextA.image, nextA.element);
-        if (nextB) display(ui.B, nextB.image, nextB.element);
-        if (nextA) remember(nextA.image);
-        if (nextB) remember(nextB.image);
-        setState("ready", "PAIR READY");
+        await draw(side, source, side === "A" ? ui.B : ui.A, controller.signal);
       } catch (error) {
-        if (signal.aborted || current !== generation) return;
-        console.error("Draw failed", error);
-        ui.message.textContent = pair ?
-          "Could not load random images. The previous pair is unchanged." :
-          "Could not load random images.";
-        setState("error", "DRAW FAILED");
+        if (controller.signal.aborted) return;
+        const label = source === "archive" ? "Internet Archive" : "Wikimedia Commons";
+        const status = error.status ? ` · HTTP ${error.status}` : "";
+        target.error.querySelector("p").textContent =
+          `${error.kind || "Unknown Error"} · ${label} · ${error.step || "Draw"}${status}`;
+        target.error.hidden = false;
+      } finally {
+        if (target.controller === controller) {
+          target.controller = null;
+          updateStatus();
+        }
       }
     }
 
+    function reroll() {
+      drawSide("A");
+      drawSide("B");
+    }
+
+    const lightbox = $("lightbox"), preview = $("preview"), lens = $("lens");
+    let enlarged = null;
+    const zoom = 2.5;
+
+    function fitPreview() {
+      if (!enlarged) return;
+      const scale = Math.min(lightbox.clientWidth / enlarged.naturalWidth,
+        lightbox.clientHeight / enlarged.naturalHeight);
+      preview.style.width = `${enlarged.naturalWidth * scale}px`;
+      preview.style.height = `${enlarged.naturalHeight * scale}px`;
+      lens.hidden = true;
+    }
+
+    function openLightbox(side) {
+      const image = ui[side].frame.querySelector("img");
+      if (!image || lightbox.open) return;
+      enlarged = image;
+      preview.setAttribute("aria-label", image.alt);
+      // Bound canvas memory for large Archive originals. The lens samples the image directly.
+      const scale = Math.min(1, 4096 / Math.max(image.naturalWidth, image.naturalHeight));
+      preview.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      preview.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      preview.getContext("2d").drawImage(image, 0, 0, preview.width, preview.height);
+      lightbox.showModal();
+      fitPreview();
+    }
+
+    function moveLens(event) {
+      if (lens.hidden) return;
+      const rect = preview.getBoundingClientRect();
+      const context = lens.getContext("2d");
+      lens.style.left = `${event.clientX}px`;
+      lens.style.top = `${event.clientY}px`;
+      context.clearRect(0, 0, lens.width, lens.height);
+      context.drawImage(enlarged, lens.width / 2 - (event.clientX - rect.left) * zoom,
+        lens.height / 2 - (event.clientY - rect.top) * zoom, rect.width * zoom, rect.height * zoom);
+    }
+
+    lightbox.addEventListener("mousedown", event => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      lens.hidden = !lens.hidden;
+      moveLens(event);
+    });
+    lightbox.addEventListener("auxclick", event => {
+      if (event.button === 1) event.preventDefault();
+    });
+    lightbox.addEventListener("mousemove", moveLens);
+    lightbox.addEventListener("click", event => {
+      if (event.target === lightbox) lightbox.close();
+    });
+    lightbox.addEventListener("close", () => {
+      if (lightbox.open) return;
+      enlarged = null;
+      lens.hidden = true;
+      preview.width = 0;
+    });
+    window.addEventListener("resize", fitPreview);
+
+    document.addEventListener("keydown", event => {
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (lightbox.open) {
+        if (key === "escape" && !event.repeat) lightbox.close();
+        if (key === "escape" || key === " ") event.preventDefault();
+        return;
+      }
+      if (event.target.isContentEditable || event.target.closest("input, textarea, select")) return;
+      if (![" ", "1", "2", "q", "w"].includes(key)) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (key === " ") reroll();
+      else if (key === "1" || key === "2") ui[key === "1" ? "A" : "B"].lock.click();
+      else openLightbox(key === "q" ? "A" : "B");
+    });
+
     ui.source.value = new URL(location.href).searchParams.get("source") === "archive" ? "archive" : "commons";
     ui.reroll.addEventListener("click", reroll);
-    ui.retry.addEventListener("click", reroll);
     for (const side of ["A", "B"]) {
-      ui[side].lock.addEventListener("click", () => {
-        if (!pair) return;
+      const target = ui[side];
+      target.frame.addEventListener("click", () => openLightbox(side));
+      target.error.querySelector("button").addEventListener("click", () => drawSide(side));
+      target.lock.addEventListener("click", () => {
         locked[side] = !locked[side];
-        updateLocks();
-        ui.status.textContent = locked.A && locked.B ? "BOTH IMAGES LOCKED" : "PAIR READY";
+        updateStatus();
       });
     }
     ui.source.addEventListener("change", () => {
       locked.A = locked.B = false;
-      updateLocks();
       reroll();
     });
-    setState("idle", "READY TO DRAW");
     reroll();
   </script>
 </body>
